@@ -17,7 +17,6 @@ import type {
 } from 'geojson';
 import turfAlong from '@turf/along';
 import turfArea from '@turf/area';
-// @ts-expect-error
 import turfCenterOfMass from '@turf/center-of-mass';
 import turfLength from '@turf/length';
 import { lineString, polygon } from '@turf/helpers';

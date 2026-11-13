@@ -7,9 +7,7 @@
 
 /* eslint-disable @typescript-eslint/consistent-type-definitions */
 
-// @ts-expect-error
 import turfDistance from '@turf/distance';
-// @ts-expect-error
 import turfCircle from '@turf/circle';
 import type { Feature, GeoJSON, Position } from 'geojson';
 

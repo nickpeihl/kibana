@@ -5,7 +5,6 @@
  * 2.0.
  */
 
-// @ts-expect-error
 import turfCenterOfMass from '@turf/center-of-mass';
 import { EventEmitter } from 'events';
 import { LAT_INDEX, LON_INDEX } from '../../../common/constants';

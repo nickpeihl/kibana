@@ -8,8 +8,7 @@
 import _ from 'lodash';
 import type { TopLeftBottomRightGeoBounds } from '@elastic/elasticsearch/lib/api/types';
 import { i18n } from '@kbn/i18n';
-import type { Feature, FeatureCollection, Geometry, Polygon, Point, Position } from 'geojson';
-import type { BBox } from '@turf/helpers';
+import type { BBox, Feature, FeatureCollection, Geometry, Polygon, Point, Position } from 'geojson';
 import {
   DECIMAL_DEGREES_PRECISION,
   ES_GEO_FIELD_TYPE,

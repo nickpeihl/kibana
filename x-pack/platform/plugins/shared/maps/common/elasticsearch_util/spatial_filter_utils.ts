@@ -15,7 +15,6 @@ import type {
 } from '@elastic/elasticsearch/lib/api/types';
 import { i18n } from '@kbn/i18n';
 import type { Feature, Geometry, MultiPolygon, Polygon, Position } from 'geojson';
-// @ts-expect-error
 import turfCircle from '@turf/circle';
 import type { Filter, FilterMeta } from '@kbn/es-query';
 import { FILTERS } from '@kbn/es-query';
@@ -229,10 +228,11 @@ export function createDistanceFilterWithMeta({
 }
 
 function extractGeometryFromFilter(geoFieldName: string, filter: GeoFilter): Geometry | undefined {
-  if (filter.geo_distance && filter.geo_distance[geoFieldName]) {
+  const center = filter.geo_distance?.[geoFieldName];
+  if (filter.geo_distance && Array.isArray(center)) {
     const distanceSplit = filter.geo_distance.distance.split('km');
     const distance = parseFloat(distanceSplit[0]);
-    const circleFeature = turfCircle(filter.geo_distance[geoFieldName], distance);
+    const circleFeature = turfCircle(center, distance);
     return circleFeature.geometry;
   }
 
