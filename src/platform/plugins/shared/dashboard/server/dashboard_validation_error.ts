@@ -8,10 +8,10 @@
  */
 
 import { ZodError, prettifyError } from '@kbn/zod';
-import type { TransformPanelsInError } from './api/transforms/in/transform_panels_in_error';
-
-const formatPanelErrors = ({ panelErrors }: TransformPanelsInError): string =>
-  panelErrors.map(({ type, message }) => `${type}: ${message}`).join('\n');
+import {
+  formatPanelErrors,
+  type TransformPanelsInError,
+} from './api/transforms/in/transform_panels_in_error';
 
 /**
  * Thrown by the dashboard server client when the dashboard is invalid; nothing was saved. The
@@ -23,7 +23,7 @@ export class DashboardValidationError extends Error {
   constructor(cause: ZodError | TransformPanelsInError) {
     super(
       `The dashboard is invalid:\n${
-        cause instanceof ZodError ? prettifyError(cause) : formatPanelErrors(cause)
+        cause instanceof ZodError ? prettifyError(cause) : formatPanelErrors(cause.panelErrors)
       }`
     );
     this.name = 'DashboardValidationError';

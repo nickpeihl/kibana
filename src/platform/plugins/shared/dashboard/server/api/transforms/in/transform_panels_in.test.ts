@@ -9,6 +9,7 @@
 
 import { z } from '@kbn/zod';
 import { transformPanelsIn } from './transform_panels_in';
+import { TransformPanelsInError } from './transform_panels_in_error';
 
 jest.mock('uuid', () => ({
   v4: jest.fn(() => 'mock-uuid'),
@@ -131,9 +132,11 @@ describe('transformPanelsIn', () => {
           id: 'panel1',
         },
       ];
-      expect(() => transformPanelsIn(panels, true)).toThrowErrorMatchingInlineSnapshot(
-        `"Unable to transform 1 panels"`
-      );
+      expect(() => transformPanelsIn(panels, true)).toThrowErrorMatchingInlineSnapshot(`
+        "Unable to transform 1 panels:
+        test (id panel1): Validation error: ✖ Too big: expected number to be <=10
+          → at lessThan10"
+      `);
     });
 
     it('should not throw when panel config passes validation', () => {
@@ -157,6 +160,48 @@ describe('transformPanelsIn', () => {
           "lessThan10": 7,
         }
       `);
+    });
+  });
+
+  describe('panel error kind', () => {
+    const transformInError = new Error('Simulated transformIn failure');
+    const panel = {
+      config: { lessThan10: 7 },
+      grid: { h: 15, w: 24, x: 0, y: 0 },
+      type: 'test',
+      id: 'panel1',
+    };
+
+    const getPanelError = (panels: (typeof panel)[], isDashboardAppRequest: boolean) => {
+      try {
+        transformPanelsIn(panels, isDashboardAppRequest);
+      } catch (e) {
+        return e instanceof TransformPanelsInError ? e.panelErrors[0] : undefined;
+      }
+    };
+
+    beforeAll(() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      require('../../../kibana_services').embeddableService = {
+        getTransforms: () => ({
+          schema: z.object({ lessThan10: z.number().max(10) }),
+          transformIn: () => {
+            throw transformInError;
+          },
+        }),
+      };
+    });
+
+    it('marks a config that fails validation as a validation error', () => {
+      expect(getPanelError([{ ...panel, config: { lessThan10: 11 } }], true)?.kind).toBe(
+        'validation'
+      );
+    });
+
+    it('marks a transformIn failure on a valid config as a transform error with its cause', () => {
+      const panelError = getPanelError([panel], true);
+      expect(panelError?.kind).toBe('transform');
+      expect(panelError?.cause).toBe(transformInError);
     });
   });
 });

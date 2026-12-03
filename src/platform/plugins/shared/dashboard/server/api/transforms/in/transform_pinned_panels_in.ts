@@ -64,11 +64,14 @@ export function transformPinnedPanelsIn(pinnedPanels: PinnedPanelsState): {
         }
       } catch (e) {
         panelErrors.push(
-          new TransformPanelInError(
-            `Transform error: ${e.message}`,
-            controlState.type,
-            controlState.config
-          )
+          // pinned panels are validated by the route schema, so a failure here is a bug
+          new TransformPanelInError(`Transform error: ${e.message}`, {
+            type: controlState.type,
+            config: controlState.config,
+            id: controlState.id,
+            kind: 'transform',
+            cause: e,
+          })
         );
       }
 

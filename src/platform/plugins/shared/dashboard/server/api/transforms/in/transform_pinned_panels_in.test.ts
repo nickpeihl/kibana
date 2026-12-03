@@ -88,8 +88,9 @@ describe('validation', () => {
         config: { boo: 'bear' },
       } as unknown as Required<DashboardState>['pinned_panels'][number],
     ];
-    expect(() => transformPinnedPanelsIn(pinnedPanels)).toThrowErrorMatchingInlineSnapshot(
-      `"Unable to transform 1 pinned panels"`
-    );
+    expect(() => transformPinnedPanelsIn(pinnedPanels)).toThrowErrorMatchingInlineSnapshot(`
+      "Unable to transform 1 pinned panels:
+      type2: Transform error: Transform in error."
+    `);
   });
 });

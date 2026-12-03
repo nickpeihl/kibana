@@ -26,6 +26,21 @@ import type {
 import { embeddableService } from '../../../kibana_services';
 import { TransformPanelsInError, TransformPanelInError } from './transform_panels_in_error';
 
+// Anything other than a validation failure happened after the panel was validated, so it is a bug.
+const toTransformPanelInError = (
+  error: Error,
+  { type, config, id }: DashboardPanel
+): TransformPanelInError =>
+  error instanceof TransformPanelInError
+    ? error
+    : new TransformPanelInError(error.message, {
+        type,
+        config,
+        id,
+        kind: 'transform',
+        cause: error,
+      });
+
 export function transformPanelsIn(
   widgets: Required<DashboardState>['panels'],
   isDashboardAppRequest: boolean = false
@@ -53,7 +68,7 @@ export function transformPanelsIn(
           });
           panelReferences.push(...references);
         } catch (e) {
-          panelErrors.push(new TransformPanelInError(e.message, panel.type, panel.config));
+          panelErrors.push(toTransformPanelInError(e, panel));
         }
       });
     } else {
@@ -63,7 +78,7 @@ export function transformPanelsIn(
         panels.push(storedPanel);
         panelReferences.push(...references);
       } catch (e) {
-        panelErrors.push(new TransformPanelInError(e.message, widget.type, widget.config));
+        panelErrors.push(toTransformPanelInError(e, widget));
       }
     }
   });
@@ -102,7 +117,12 @@ function transformPanelIn(
     const result = panelSchema.safeParse(config);
     if (!result.success) {
       const message = z.prettifyError(result.error);
-      throw new Error(`Validation error: ${message}`);
+      throw new TransformPanelInError(`Validation error: ${message}`, {
+        type: panel.type,
+        config,
+        id,
+        kind: 'validation',
+      });
     }
   }
 
@@ -115,7 +135,13 @@ function transformPanelIn(
       references = transformed.references;
     }
   } catch (transformInError) {
-    throw new Error(`Transform error: ${transformInError.message}`);
+    throw new TransformPanelInError(`Transform error: ${transformInError.message}`, {
+      type: panel.type,
+      config,
+      id,
+      kind: 'transform',
+      cause: transformInError,
+    });
   }
 
   return {

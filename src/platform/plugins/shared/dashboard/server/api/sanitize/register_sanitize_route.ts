@@ -15,6 +15,10 @@ import { DASHBOARD_INTERNAL_API_PATH } from '../../../common/constants';
 import { getSanitizeResponseBodySchema } from './schemas';
 import { getDashboardStateSchema } from '../dashboard_state_schemas';
 import { sanitize } from './sanitize';
+import {
+  logTransformPanelsInError,
+  TransformPanelsInError,
+} from '../transforms/in/transform_panels_in_error';
 
 /**
  * Register the sanitize dashboard route.
@@ -68,6 +72,12 @@ export function registerSanitizeRoute(
         );
         return res.ok({ body: result });
       } catch (e) {
+        // Reject panels that cannot be transformed with panel_errors, as on the create and update
+        // routes. Panel configs are not validated here, so every failure logs at error.
+        if (e instanceof TransformPanelsInError) {
+          logTransformPanelsInError(logger, req, e);
+          return res.custom(e.getCustomResponse());
+        }
         const message = e.stack ?? e.message;
         logRequest(logger, req, 'error', message);
         // Throw so Kibana returns a 500 HTTP response on any uncaught errors.
