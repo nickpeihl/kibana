@@ -1,5 +1,5 @@
 {
-  "sha1": "2411fff80f793bb24be125cf1df494d093959fc1",
+  "sha1": "5e49811454ac8306f3f78c443222ced250b7c8db",
   "testChannels": [
     "ci-on-commit"
   ],
@@ -418,7 +418,7 @@
       ],
       "location": {
         "file": "src/platform/plugins/private/vis_types/vega/test/scout/api/tests/replace_legacy_vega_dashboard_panel.spec.ts",
-        "line": 80,
+        "line": 81,
         "column": 38
       }
     },
@@ -431,7 +431,7 @@
       ],
       "location": {
         "file": "src/platform/plugins/private/vis_types/vega/test/scout/api/tests/replace_legacy_vega_dashboard_panel.spec.ts",
-        "line": 101,
+        "line": 102,
         "column": 19
       }
     },
