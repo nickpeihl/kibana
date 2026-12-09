@@ -14,24 +14,48 @@ import { getDefaultDataView } from '../lib/get_default_data_view';
 import type { VegaEditableState } from '../lib/editable_state';
 import type { VegaPluginStartDependencies } from '../plugin';
 import { vegaTitleInWizard } from '../vega_icon';
-import { createVegaLibraryClient } from './vega_library_client';
+import { getLegacyVegaVisualization } from './legacy_vega_visualization_client';
+import { createVegaLibraryClient, type VegaLibraryItem } from './vega_library_client';
+
+/** What the editor opens: a Vega library item, or a legacy Vega visualization's content. */
+type VegaLibraryEditorTarget =
+  | { id: string; legacyId?: never }
+  | {
+      id?: never;
+      /** Opens a legacy Vega visualization, which Save updates in place. */
+      legacyId: string;
+    };
 
 /**
- * Opens the editor for a Vega library item. Resolves when the editor closes.
+ * Opens the editor for a Vega library item or a legacy Vega visualization. Resolves when the
+ * editor closes, with the library item that Save as new created, if any.
  */
 export const openVegaLibraryEditor = async ({
   core,
   deps,
-  id,
   panel,
+  ...target
 }: {
   core: CoreStart;
   deps: Pick<VegaPluginStartDependencies, 'dataViews' | 'unifiedSearch' | 'savedObjectsTaggingOss'>;
-  id: string;
   /** The dashboard or Canvas panel being edited, which shows the preview instead of a flyout. */
   panel?: { parentApi: unknown; uuid: string; onPreview: (state: VegaEditableState) => void };
-}): Promise<void> => {
+} & VegaLibraryEditorTarget): Promise<VegaLibraryItem | undefined> => {
   const client = createVegaLibraryClient(core.http);
+  const isLegacy = target.legacyId !== undefined;
+  const canSaveVisualizations = Boolean(core.application.capabilities.visualize_v2?.save);
+  let created: VegaLibraryItem | undefined;
+
+  const loadItem = async () => {
+    if (target.legacyId !== undefined) {
+      const { legacyId } = target;
+      const data = await getLegacyVegaVisualization(core.http, legacyId);
+      return { id: legacyId, isLegacy: true, data };
+    }
+    const { id } = target;
+    const { data } = await client.get(id);
+    return { id, data };
+  };
 
   const loadContent = async ({
     closeFlyout,
@@ -41,7 +65,7 @@ export const openVegaLibraryEditor = async ({
     ariaLabelledBy: string;
   }) => {
     const [item, defaultDataView, { VegaLibraryEditor }] = await Promise.all([
-      client.get(id).then(({ data }) => ({ id, data })),
+      loadItem(),
       getDefaultDataView(deps.dataViews),
       import('./vega_library_editor'),
     ]);
@@ -54,10 +78,19 @@ export const openVegaLibraryEditor = async ({
         savedObjectsTagging={deps.savedObjectsTaggingOss?.getTaggingApi()}
         item={item}
         defaultDataView={defaultDataView}
-        canSave={Boolean(core.application.capabilities.visualize_v2?.save)}
-        // A panel couldn't switch to a new copy of the item it references.
-        allowSaveAsNew={!panel}
+        // The Visualize feature grants writing `visualization` and `vega` objects together.
+        canSave={canSaveVisualizations}
+        canCreate={canSaveVisualizations}
+        allowSaveAsNew={
+          // A legacy-referencing panel switches to the library item that Save as new creates, and
+          // the Visualize library goes on to edit it. A by-reference panel couldn't switch to a new
+          // copy of its library item.
+          !panel || isLegacy
+        }
         onPreview={panel?.onPreview}
+        onCreate={(createdItem) => {
+          created = createdItem;
+        }}
         closeFlyout={closeFlyout}
         ariaLabelledBy={ariaLabelledBy}
       />
@@ -101,4 +134,5 @@ export const openVegaLibraryEditor = async ({
       });
 
   await flyoutRef.onClose;
+  return created;
 };

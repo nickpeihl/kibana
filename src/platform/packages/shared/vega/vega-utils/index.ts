@@ -20,6 +20,8 @@ export {
   getLegacyVegaReplacementPanel,
   getLegacyVegaExceededLimitMessage,
 } from './get_legacy_vega_replacement_panel';
+export { getVegaExceededLimits } from './exceeded_limits';
+export type { VegaExceededLimit } from './exceeded_limits';
 export type {
   LegacyVegaContent,
   LegacyVegaSavedVis,

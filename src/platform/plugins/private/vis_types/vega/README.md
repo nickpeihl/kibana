@@ -64,5 +64,35 @@ renders the visualization's content from `GET /internal/vega/legacy_visualizatio
   definition's `getPanelToSave`. The legacy `uiState` is stored again unchanged, though Vega ignores
   it. The panel uses the shared legacy-reference helpers, see the Visualizations README.
 - `legacy_ref_id` exists only in the browser. The `vega` panel schema rejects a stored panel with it.
-- A legacy-referencing panel offers no Edit yet. Unlinking it makes a by-value `vega` panel with the
-  legacy content, which can be edited.
+
+Editing a `vega` panel that references a legacy Vega visualization opens the Vega editor, filled in
+with the visualization's title, description, spec, query and filters. Nothing tells the user it is
+a legacy Vega visualization. Save writes the edit back through
+`PUT /internal/vega/legacy_visualization/{id}`:
+
+- The route runs with the user's saved objects client, so Save is disabled, as for a read-only Vega
+  library item, without permission to save visualizations. It validates the body with the Vega
+  library item schema (without tags), so the `vega` limits apply. It is not found with the flag
+  off, and for a missing visualization or one that isn't Vega.
+- It replaces the title, description, `params.spec` (HJSON as text, JSON serialised to text), and
+  the query and filters of the search source, whose filter data view references are extracted again.
+  It keeps everything else, such as `uiStateJSON`, `savedSearchId` and tag references.
+- Last write wins, as in the legacy Visualize editor: there is no version check.
+- Content the editor drops on read (a DSL query, a filter that can't be converted) is removed.
+- Content over the `vega` limits opens and renders, but Save and Save as new stay disabled, and a
+  callout names the exceeded limit, until it is within the limits. Every Vega editor (library item,
+  by-value panel, legacy-referencing panel) checks the same limits, with the shared constants.
+- The panel stays legacy-referencing and shows the saved content. Its title, time range and
+  drilldowns don't change, and every dashboard that references the visualization shows the edit.
+
+Save as new creates a Vega library item with a new id, prefilled with the legacy title, and switches
+only that panel to a by-reference `vega` panel (`ref_id`) that keeps its title, description, hidden
+title setting, time range and drilldowns. The legacy Vega visualization and the other panels that
+show it don't change. It needs permission to create Vega library items, not to write
+`visualization` objects; without the latter, Save is shown disabled beside it. (Today the Visualize
+feature grants both together.) Save as new and unlink are the only ways a legacy-referencing panel
+converts.
+
+The Visualize library lists legacy Vega visualizations under the Vega type, the same as Vega library
+items. Opening one opens the same editor, and Save updates it the same way. Save as new creates a
+Vega library item and keeps editing it; the legacy entry stays listed and can still be deleted.

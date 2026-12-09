@@ -15,7 +15,8 @@ import type { DataView } from '@kbn/data-views-plugin/public';
 import { isCombinedFilter, isOfQueryType, type Filter, type Query } from '@kbn/es-query';
 import { KbnDangerCallout } from '@kbn/ui-callout';
 import { omit } from 'lodash';
-import { VEGA_MAX_FILTERS } from '@kbn/vega-constants';
+import { VEGA_MAX_FILTERS, VEGA_MAX_SPEC_LENGTH } from '@kbn/vega-constants';
+import { getVegaExceededLimits, specFromEditor, type VegaExceededLimit } from '@kbn/vega-utils';
 import type { VegaByValueState } from '../../server';
 import type { VegaPluginStartDependencies } from '../plugin';
 import { getData } from '../services';
@@ -56,13 +57,49 @@ const bindDataViewId = (filter: Filter, dataViewId: string): Filter => ({
   },
 });
 
-/** Whether there are more filters than a panel or library item can store. */
-export const hasTooManyFilters = (filters?: unknown[]) => (filters?.length ?? 0) > VEGA_MAX_FILTERS;
+type VegaSpecFormat = VegaByValueState['spec']['format'];
 
-export const tooManyFiltersMessage = i18n.translate('visTypeVega.editor.tooManyFiltersMessage', {
-  defaultMessage: 'A Vega visualization can have at most {max} filters. Remove some to save.',
-  values: { max: VEGA_MAX_FILTERS },
-});
+const exceededLimitCallouts: Record<VegaExceededLimit, { title: string; testSubj: string }> = {
+  specLength: {
+    title: i18n.translate('visTypeVega.editor.specTooLongMessage', {
+      defaultMessage:
+        'A Vega visualization can have an HJSON spec of at most {max, number} characters. Shorten it to save.',
+      values: { max: VEGA_MAX_SPEC_LENGTH },
+    }),
+    testSubj: 'vegaEditorSpecTooLongCallout',
+  },
+  filterCount: {
+    title: i18n.translate('visTypeVega.editor.tooManyFiltersMessage', {
+      defaultMessage: 'A Vega visualization can have at most {max} filters. Remove some to save.',
+      values: { max: VEGA_MAX_FILTERS },
+    }),
+    testSubj: 'vegaEditorTooManyFiltersCallout',
+  },
+};
+
+/** Returns the `vega` limits the editor content exceeds, which block saving. */
+export const getExceededLimits = ({
+  spec,
+  format,
+  filters,
+}: {
+  spec: string;
+  format: VegaSpecFormat;
+  filters?: unknown[];
+}): VegaExceededLimit[] =>
+  getVegaExceededLimits({
+    specText: spec,
+    toSpec: (text) => specFromEditor(text, format),
+    filterCount: filters?.length ?? 0,
+  });
+
+/** The memoized limits the editor content exceeds, see `getExceededLimits`. */
+export const useExceededLimits = (
+  spec: string,
+  format: VegaSpecFormat,
+  filters?: unknown[]
+): VegaExceededLimit[] =>
+  useMemo(() => getExceededLimits({ spec, format, filters }), [spec, format, filters]);
 
 interface VegaEditorBodyProps {
   SearchBar: VegaPluginStartDependencies['unifiedSearch']['ui']['SearchBar'];
@@ -81,6 +118,8 @@ interface VegaEditorBodyProps {
   initialFormat: VegaByValueState['spec']['format'];
   onSpecChange: (spec: string) => void;
   onFormatChange: (format: VegaByValueState['spec']['format']) => void;
+  /** The limits the content exceeds, each shown in a callout. */
+  exceededLimits: VegaExceededLimit[];
 }
 
 /** The query bar and spec editor shared by the dashboard panel and library item editors. */
@@ -96,6 +135,7 @@ export const VegaEditorBody = ({
   initialFormat,
   onSpecChange,
   onFormatChange,
+  exceededLimits,
 }: VegaEditorBodyProps) => {
   const dataViews = specDataViews?.length
     ? specDataViews
@@ -152,16 +192,16 @@ export const VegaEditorBody = ({
           dataTestSubj="editorFlyoutSearchBar"
         />
       </EuiFlexItem>
-      {hasTooManyFilters(filters) ? (
-        <EuiFlexItem grow={false}>
+      {exceededLimits.map((limit) => (
+        <EuiFlexItem grow={false} key={limit}>
           <KbnDangerCallout
             announceOnMount
             size="s"
-            title={tooManyFiltersMessage}
-            data-test-subj="vegaEditorTooManyFiltersCallout"
+            title={exceededLimitCallouts[limit].title}
+            data-test-subj={exceededLimitCallouts[limit].testSubj}
           />
         </EuiFlexItem>
-      ) : null}
+      ))}
       <EuiFlexItem css={{ minHeight: 0 }}>
         <Suspense
           fallback={

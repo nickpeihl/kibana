@@ -81,3 +81,26 @@ visualizations.registerLegacyPanelReplacementGate(() => this.isMyReplacementEnab
 ```
 
 A gate is a synchronous predicate. Panels are sent when any gate returns `true`.
+
+## Listing legacy visualizations with a newer type
+
+A vis type alias can list `visualization` saved objects of some vis types as legacy entries of its
+own type in the Visualize library, with the `legacy` member of its `visualizations` app extension:
+
+```ts
+appExtensions: {
+  visualizations: {
+    // ...
+    legacy: {
+      visTypes: ['my_vis_type'],
+      toListItem: (savedObject) => ({ ...myListItem(savedObject), isLegacy: true }),
+    },
+  },
+},
+```
+
+- `toListItem` returns the list item, or `undefined` to list the saved object as a regular
+  visualization, for example while a feature flag is off.
+- `isLegacy: true` shows a "Legacy" badge next to the type.
+- Keep `savedObjectType: 'visualization'`, so editing details and deleting act on the legacy saved
+  object. An `editor: { onEdit }` opens the newer editor; the listing reloads when `onEdit` resolves.

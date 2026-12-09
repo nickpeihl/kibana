@@ -430,9 +430,7 @@ export const vegaEmbeddableFactory = (
       cancelRequests: (reason) => abortController.abort(reason),
       supportedTriggers: () => VEGA_SUPPORTED_TRIGGERS,
       getTypeDisplayName: () => 'Vega',
-      // Interim: a legacy-referencing panel offers no Edit until its editor can save the legacy Vega
-      // visualization. Unlink it to edit its content.
-      isEditingEnabled: () => legacyRefId === undefined,
+      isEditingEnabled: () => true,
       defaultTitle$,
       defaultDescription$,
       ...libraryTransforms,
@@ -447,6 +445,27 @@ export const vegaEmbeddableFactory = (
             panel: libraryEditorPanel,
           });
           await reloadLibraryItem();
+          returnFocus?.();
+          return;
+        }
+        if (legacyRefId !== undefined) {
+          const { openVegaLibraryEditor } = await import('../library/open_vega_library_editor');
+          // Save updates the legacy Vega visualization, and the panel keeps referencing it. Only
+          // Save as new switches the panel to the library item it creates.
+          const created = await openVegaLibraryEditor({
+            core,
+            deps: deps.libraryEditorDependencies,
+            legacyId: legacyRefId,
+            panel: libraryEditorPanel,
+          });
+          if (created && apiIsPresentationContainer(parentApi)) {
+            await parentApi.replacePanel<VegaByReferenceState>(uuid, {
+              panelType: VEGA_EMBEDDABLE_TYPE,
+              serializedState: serializeByReference(created.id),
+            });
+          } else {
+            await reloadLibraryItem();
+          }
           returnFocus?.();
           return;
         }

@@ -14,7 +14,10 @@ import {
   VEGA_LEGACY_VISUALIZATION_API_PATH,
   VEGA_LEGACY_VISUALIZATION_API_VERSION,
 } from '../../common/constants';
-import type { VegaLegacyVisualizationResponseBody } from '../../server/api/legacy_visualization/types';
+import type {
+  VegaLegacyVisualizationResponseBody,
+  VegaLegacyVisualizationUpdateRequestBody,
+} from '../../server/api/legacy_visualization/types';
 import { getRequestErrorMessage } from './vega_library_client';
 
 /**
@@ -34,5 +37,20 @@ export const getLegacyVegaVisualization = (
       if (error.response?.status === 404) {
         throw new SavedObjectNotFound({ type: 'visualization', id });
       }
+      throw new Error(getRequestErrorMessage(error));
+    });
+
+/** Saves a Vega editor's title, description, spec, query and filters to a legacy Vega visualization, and returns the content as stored. */
+export const updateLegacyVegaVisualization = (
+  http: HttpStart,
+  id: string,
+  data: VegaLegacyVisualizationUpdateRequestBody
+): Promise<VegaLegacyVisualizationResponseBody> =>
+  http
+    .put<VegaLegacyVisualizationResponseBody>(
+      buildPath(`${VEGA_LEGACY_VISUALIZATION_API_PATH}/{id}`, { id }),
+      { version: VEGA_LEGACY_VISUALIZATION_API_VERSION, body: JSON.stringify(data) }
+    )
+    .catch((error) => {
       throw new Error(getRequestErrorMessage(error));
     });

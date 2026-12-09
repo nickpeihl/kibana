@@ -21,6 +21,12 @@ import type { VegaUpdateRequestBody, VegaUpdateResponseBody } from '../../server
 /** The details and spec of a library item as the API returns them, minus the tags. */
 type VegaLibraryAttributes = Omit<VegaReadResponseBody['data'], 'tags'>;
 
+/** A library item's id and its details and spec, as the API returns them. */
+export interface VegaLibraryItem {
+  id: string;
+  data: VegaReadResponseBody['data'];
+}
+
 const hasMessage = (body: unknown): body is { message: string } =>
   typeof body === 'object' &&
   body !== null &&

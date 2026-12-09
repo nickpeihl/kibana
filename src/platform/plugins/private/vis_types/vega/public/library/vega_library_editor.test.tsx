@@ -17,9 +17,11 @@ import type { TimeRange } from '@kbn/es-query';
 import { Subject } from 'rxjs';
 import type { StatefulSearchBarProps } from '@kbn/unified-search-plugin/public';
 import { unifiedSearchPluginMock } from '@kbn/unified-search-plugin/public/mocks';
+import { VEGA_MAX_SPEC_LENGTH } from '@kbn/vega-constants';
 import type { VegaReadResponseBody } from '../../server/api/read/types';
 import type { VegaEditableState } from '../lib/editable_state';
 import { setData } from '../services';
+import { updateLegacyVegaVisualization } from './legacy_vega_visualization_client';
 import { saveVegaToLibrary } from './save_to_library';
 import { createVegaLibraryClientMock } from './vega_library_client.mock';
 import { VegaLibraryEditor } from './vega_library_editor';
@@ -35,9 +37,21 @@ jest.mock('../components/vega_vis_editor', () => ({
     <div>
       <div data-test-subj="vegaSpecEditorValue">{editorValue}</div>
       <button onClick={() => onChange('{ mark: bar }')}>changeSpec</button>
+      <button onClick={() => onChange(mockOverLimitSpec)}>lengthenSpec</button>
     </div>
   ),
 }));
+
+// Read when the mocked editor renders, after the hoisted mock factory has run.
+const mockOverLimitSpec = `{ mark: "${'x'.repeat(VEGA_MAX_SPEC_LENGTH)}" }`;
+
+const createFilters = (count: number) =>
+  Array.from({ length: count }, () => ({ meta: {}, query: { match_all: {} } }));
+
+const openSaveMenu = async () => {
+  await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
+  return screen.findByTestId('vegaLibraryEditorSaveAsNewButton');
+};
 
 const mockPreview = jest.fn();
 jest.mock('@kbn/presentation-util-plugin/public', () => ({
@@ -63,9 +77,14 @@ const lastTimePickerProps = () => mockTimePicker.mock.lastCall?.[0];
 
 jest.mock('../default_spec', () => ({ getDefaultSpec: () => '{ mark: default }' }));
 jest.mock('./save_to_library', () => ({ saveVegaToLibrary: jest.fn() }));
+jest.mock('./legacy_vega_visualization_client', () => ({
+  updateLegacyVegaVisualization: jest.fn(),
+}));
 jest.mock('../lib/extract_index_pattern', () => ({
   extractIndexPatternsFromSpec: jest.fn().mockResolvedValue([]),
 }));
+
+type EditorItem = React.ComponentProps<typeof VegaLibraryEditor>['item'];
 
 const item: { id: string; data: VegaReadResponseBody['data'] } = {
   id: 'item-1',
@@ -81,12 +100,18 @@ const lastPreviewState = () => mockPreview.mock.lastCall?.[0].serializedState;
 
 const renderEditor = ({
   canSave = true,
+  canCreate = canSave,
   allowSaveAsNew,
   onPreview,
+  editorItem = item,
+  onCreate,
 }: {
   canSave?: boolean;
+  canCreate?: boolean;
   allowSaveAsNew?: boolean;
   onPreview?: (state: VegaEditableState) => void;
+  editorItem?: EditorItem;
+  onCreate?: (created: { id: string; data: VegaReadResponseBody['data'] }) => void;
 } = {}) => {
   const core = coreMock.createStart();
   const client = createVegaLibraryClientMock();
@@ -104,10 +129,12 @@ const renderEditor = ({
       core={core}
       client={client}
       SearchBar={SearchBar}
-      item={item}
+      item={editorItem}
       canSave={canSave}
+      canCreate={canCreate}
       allowSaveAsNew={allowSaveAsNew}
       onPreview={onPreview}
+      onCreate={onCreate}
       closeFlyout={closeFlyout}
       ariaLabelledBy="vegaLibraryEditorTitle"
     />
@@ -219,25 +246,50 @@ describe('VegaLibraryEditor', () => {
       expect(closeFlyout).not.toHaveBeenCalled();
     });
 
-    it('cannot be saved with more than 100 filters', async () => {
+    it('cannot be saved or saved as new with more than 100 filters, until some are removed', async () => {
       const { getSearchBarProps } = renderEditor();
       await userEvent.click(await screen.findByText('changeSpec'));
 
       await act(async () => {
-        getSearchBarProps().onFiltersUpdated?.(
-          Array.from({ length: 101 }, () => ({ meta: {}, query: { match_all: {} } }))
-        );
+        getSearchBarProps().onFiltersUpdated?.(createFilters(101));
       });
 
-      expect(screen.getByTestId('vegaEditorTooManyFiltersCallout')).toBeInTheDocument();
+      expect(screen.getByTestId('vegaEditorTooManyFiltersCallout')).toHaveTextContent(
+        'A Vega visualization can have at most 100 filters. Remove some to save.'
+      );
       expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled();
-
-      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
-      const saveAsNewButton = await screen.findByTestId('vegaLibraryEditorSaveAsNewButton');
+      const saveAsNewButton = await openSaveMenu();
       fireEvent.click(saveAsNewButton);
-
       expect(saveAsNewButton).toBeDisabled();
       expect(saveVegaToLibrary).not.toHaveBeenCalled();
+
+      await act(async () => {
+        getSearchBarProps().onFiltersUpdated?.(createFilters(100));
+      });
+
+      expect(screen.queryByTestId('vegaEditorTooManyFiltersCallout')).not.toBeInTheDocument();
+      expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeEnabled();
+      expect(screen.getByTestId('vegaLibraryEditorSaveAsNewButton')).toBeEnabled();
+    });
+
+    it('cannot be saved or saved as new with an HJSON spec over the length limit, until it is shortened', async () => {
+      renderEditor();
+      await userEvent.click(await screen.findByText('lengthenSpec'));
+
+      expect(screen.getByTestId('vegaEditorSpecTooLongCallout')).toHaveTextContent(
+        'A Vega visualization can have an HJSON spec of at most 1,000,000 characters. Shorten it to save.'
+      );
+      expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled();
+      const saveAsNewButton = await openSaveMenu();
+      fireEvent.click(saveAsNewButton);
+      expect(saveAsNewButton).toBeDisabled();
+      expect(saveVegaToLibrary).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByText('changeSpec'));
+
+      expect(screen.queryByTestId('vegaEditorSpecTooLongCallout')).not.toBeInTheDocument();
+      expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeEnabled();
+      expect(screen.getByTestId('vegaLibraryEditorSaveAsNewButton')).toBeEnabled();
     });
 
     it('saves a copy with the current draft and the details of the item, and edits the copy', async () => {
@@ -247,7 +299,8 @@ describe('VegaLibraryEditor', () => {
         spec: { format: 'hjson' as const, value: '{ mark: bar }' },
       };
       jest.mocked(saveVegaToLibrary).mockResolvedValue({ id: 'copy', data: copy });
-      const { client, core, closeFlyout } = renderEditor();
+      const onCreate = jest.fn();
+      const { client, core, closeFlyout } = renderEditor({ onCreate });
 
       await userEvent.click(await screen.findByText('changeSpec'));
       await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
@@ -265,6 +318,7 @@ describe('VegaLibraryEditor', () => {
       );
       expect(client.update).not.toHaveBeenCalled();
       expect(core.notifications.toasts.addSuccess).toHaveBeenCalledWith('Saved "Copy"');
+      expect(onCreate).toHaveBeenCalledWith({ id: 'copy', data: copy });
       expect(closeFlyout).not.toHaveBeenCalled();
       expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled();
     });
@@ -282,6 +336,284 @@ describe('VegaLibraryEditor', () => {
 
     it('offers no copy when it is opened from a dashboard panel', async () => {
       renderEditor({ allowSaveAsNew: false });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+
+      expect(screen.getByTestId('vegaLibraryEditorSaveButton')).toBeEnabled();
+      expect(screen.queryByTestId('vegaLibraryEditorSaveButtonMenu')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('a legacy Vega visualization', () => {
+    // Save updates the legacy Vega visualization in place, like a library item.
+    const legacyItem: EditorItem = {
+      id: 'legacy-vis',
+      isLegacy: true,
+      data: {
+        title: 'Traffic chart',
+        description: 'Requests by country',
+        spec: { format: 'hjson', value: '{ mark: point }' },
+        query: { language: 'kql', expression: 'bytes > 10' },
+      },
+    };
+
+    beforeEach(() => {
+      jest
+        .mocked(updateLegacyVegaVisualization)
+        .mockImplementation(async (_http, _id, data) => data);
+    });
+
+    it('looks like a library item, without telling the user it is legacy', async () => {
+      renderEditor({ editorItem: legacyItem });
+
+      expect(
+        await screen.findByRole('heading', { name: 'Edit Vega visualization: Traffic chart' })
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/legacy/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled();
+    });
+
+    it('opens over-limit content, and saves it once it is within the limits', async () => {
+      const overLimitItem: EditorItem = {
+        ...legacyItem,
+        data: {
+          ...legacyItem.data,
+          spec: { format: 'hjson', value: mockOverLimitSpec },
+          filters: Array.from({ length: 101 }, () => ({
+            type: 'condition' as const,
+            condition: { field: 'status', operator: 'is' as const, value: 200 },
+          })),
+        },
+      };
+      const { core, getSearchBarProps } = renderEditor({
+        editorItem: overLimitItem,
+        allowSaveAsNew: true,
+      });
+
+      expect(await screen.findByTestId('vegaSpecEditorValue')).toHaveTextContent(mockOverLimitSpec);
+      expect(screen.getByTestId('vegaEditorSpecTooLongCallout')).toBeInTheDocument();
+      expect(screen.getByTestId('vegaEditorTooManyFiltersCallout')).toBeInTheDocument();
+      expect(await openSaveMenu()).toBeDisabled();
+
+      // Shortening the spec alone isn't enough.
+      await userEvent.click(screen.getByText('changeSpec'));
+      expect(screen.queryByTestId('vegaEditorSpecTooLongCallout')).not.toBeInTheDocument();
+      expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled();
+      expect(screen.getByTestId('vegaLibraryEditorSaveAsNewButton')).toBeDisabled();
+
+      await act(async () => {
+        getSearchBarProps().onFiltersUpdated?.([]);
+      });
+      expect(screen.getByTestId('vegaLibraryEditorSaveAsNewButton')).toBeEnabled();
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary'));
+
+      await waitFor(() =>
+        expect(updateLegacyVegaVisualization).toHaveBeenCalledWith(
+          core.http,
+          'legacy-vis',
+          expect.objectContaining({ spec: { format: 'hjson', value: '{ mark: bar }' } })
+        )
+      );
+    });
+
+    it('saves the edits to the legacy Vega visualization', async () => {
+      const { client, core } = renderEditor({ editorItem: legacyItem });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary'));
+
+      await waitFor(() =>
+        expect(updateLegacyVegaVisualization).toHaveBeenCalledWith(core.http, 'legacy-vis', {
+          title: 'Traffic chart',
+          description: 'Requests by country',
+          spec: { format: 'hjson', value: '{ mark: bar }' },
+          query: { language: 'kql', expression: 'bytes > 10' },
+        })
+      );
+      expect(client.update).not.toHaveBeenCalled();
+      expect(saveVegaToLibrary).not.toHaveBeenCalled();
+      expect(core.notifications.toasts.addSuccess).toHaveBeenCalledWith('Saved "Traffic chart"');
+      // Saved: nothing left to save.
+      await waitFor(() =>
+        expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled()
+      );
+    });
+
+    it('closes after saving from a panel', async () => {
+      const { closeFlyout } = renderEditor({
+        editorItem: legacyItem,
+        onPreview: jest.fn(),
+        allowSaveAsNew: false,
+      });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButton'));
+
+      await waitFor(() => expect(closeFlyout).toHaveBeenCalledTimes(1));
+      expect(updateLegacyVegaVisualization).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a failed save and stays open', async () => {
+      jest.mocked(updateLegacyVegaVisualization).mockRejectedValue(new Error('Forbidden'));
+      const { core, closeFlyout } = renderEditor({ editorItem: legacyItem, onPreview: jest.fn() });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary'));
+
+      await waitFor(() =>
+        expect(core.notifications.toasts.addError).toHaveBeenCalledWith(
+          new Error('Forbidden'),
+          expect.objectContaining({ title: 'Unable to save Vega visualization' })
+        )
+      );
+      expect(closeFlyout).not.toHaveBeenCalled();
+    });
+
+    it('Save as new creates a Vega library item with the legacy details, leaving the legacy Vega visualization unchanged', async () => {
+      const created = {
+        id: 'new-item',
+        data: { ...legacyItem.data, spec: { format: 'hjson' as const, value: '{ mark: bar }' } },
+      };
+      jest.mocked(saveVegaToLibrary).mockResolvedValue(created);
+      const onCreate = jest.fn();
+      const { client, closeFlyout } = renderEditor({
+        editorItem: legacyItem,
+        onPreview: jest.fn(),
+        onCreate,
+      });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
+      // The menu's popover ignores pointer events while it animates in.
+      fireEvent.click(await screen.findByTestId('vegaLibraryEditorSaveAsNewButton'));
+
+      await waitFor(() => expect(onCreate).toHaveBeenCalledWith(created));
+      expect(saveVegaToLibrary).toHaveBeenCalledWith(
+        expect.objectContaining({
+          state: {
+            spec: { format: 'hjson', value: '{ mark: bar }' },
+            query: { language: 'kql', expression: 'bytes > 10' },
+          },
+          initialDetails: {
+            title: 'Traffic chart',
+            description: 'Requests by country',
+            tags: undefined,
+          },
+        })
+      );
+      expect(updateLegacyVegaVisualization).not.toHaveBeenCalled();
+      expect(client.update).not.toHaveBeenCalled();
+      // The panel switches to the new item once the editor closes.
+      expect(closeFlyout).toHaveBeenCalledTimes(1);
+    });
+
+    it('changes nothing when Save as new is cancelled', async () => {
+      jest.mocked(saveVegaToLibrary).mockResolvedValue(undefined);
+      const onCreate = jest.fn();
+      const { client, closeFlyout } = renderEditor({
+        editorItem: legacyItem,
+        onPreview: jest.fn(),
+        onCreate,
+      });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
+      // The menu's popover ignores pointer events while it animates in.
+      fireEvent.click(await screen.findByTestId('vegaLibraryEditorSaveAsNewButton'));
+
+      await waitFor(() => expect(saveVegaToLibrary).toHaveBeenCalledTimes(1));
+      expect(onCreate).not.toHaveBeenCalled();
+      expect(updateLegacyVegaVisualization).not.toHaveBeenCalled();
+      expect(client.update).not.toHaveBeenCalled();
+      expect(closeFlyout).not.toHaveBeenCalled();
+      // The edits are still there to save.
+      expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeEnabled();
+    });
+
+    it('Save as new in the library goes on to edit the new Vega library item, so Save updates it instead', async () => {
+      const created = {
+        id: 'new-item',
+        data: { ...legacyItem.data, title: 'Traffic copy' },
+      };
+      jest.mocked(saveVegaToLibrary).mockResolvedValue(created);
+      const { client, closeFlyout, getSearchBarProps } = renderEditor({ editorItem: legacyItem });
+
+      await userEvent.click(await screen.findByText('changeSpec'));
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
+      // The menu's popover ignores pointer events while it animates in.
+      fireEvent.click(await screen.findByTestId('vegaLibraryEditorSaveAsNewButton'));
+
+      expect(
+        await screen.findByRole('heading', { name: 'Edit Vega visualization: Traffic copy' })
+      ).toBeInTheDocument();
+      expect(closeFlyout).not.toHaveBeenCalled();
+
+      await act(async () => {
+        getSearchBarProps().onQuerySubmit?.({
+          query: { query: 'status:active', language: 'kuery' },
+          dateRange: { from: 'now-15m', to: 'now' },
+        });
+      });
+      await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary'));
+
+      await waitFor(() =>
+        expect(client.update).toHaveBeenCalledWith(
+          'new-item',
+          expect.objectContaining({ title: 'Traffic copy' })
+        )
+      );
+      expect(updateLegacyVegaVisualization).not.toHaveBeenCalled();
+    });
+
+    it('is read only, like a library item, without permission to save or create library items', async () => {
+      renderEditor({ editorItem: legacyItem, canSave: false });
+
+      expect(await screen.findByTestId('vegaLibraryEditorReadOnlyBadge')).toBeInTheDocument();
+      expect(screen.queryByTestId('vegaLibraryEditorSaveButton')).not.toBeInTheDocument();
+      expect(screen.queryByText(/legacy/i)).not.toBeInTheDocument();
+    });
+
+    describe('with permission to create library items but not to save it', () => {
+      it('disables Save and offers Save as new', async () => {
+        jest.mocked(saveVegaToLibrary).mockResolvedValue({ id: 'new-item', data: legacyItem.data });
+        const onCreate = jest.fn();
+        renderEditor({
+          editorItem: legacyItem,
+          canSave: false,
+          canCreate: true,
+          onPreview: jest.fn(),
+          onCreate,
+        });
+
+        await userEvent.click(await screen.findByText('changeSpec'));
+
+        expect(screen.getByTestId('vegaLibraryEditorSaveButtonPrimary')).toBeDisabled();
+        expect(screen.queryByTestId('vegaLibraryEditorReadOnlyBadge')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('vegaLibraryEditorSaveButtonMenu'));
+        // The menu's popover ignores pointer events while it animates in.
+        fireEvent.click(await screen.findByTestId('vegaLibraryEditorSaveAsNewButton'));
+
+        await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+        expect(updateLegacyVegaVisualization).not.toHaveBeenCalled();
+      });
+
+      it('asks before discarding changes, since they can still be saved as new', async () => {
+        const { closeFlyout } = renderEditor({
+          editorItem: legacyItem,
+          canSave: false,
+          canCreate: true,
+        });
+
+        await userEvent.click(await screen.findByText('changeSpec'));
+        await userEvent.click(screen.getByTestId('vegaLibraryEditorCloseButton'));
+
+        expect(await screen.findByTestId('vegaLibraryEditorDiscardModal')).toBeInTheDocument();
+        expect(closeFlyout).not.toHaveBeenCalled();
+      });
+    });
+
+    it('does not offer Save as new without permission to create library items', async () => {
+      renderEditor({ editorItem: legacyItem, canSave: true, canCreate: false });
 
       await userEvent.click(await screen.findByText('changeSpec'));
 

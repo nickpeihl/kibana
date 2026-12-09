@@ -33,10 +33,9 @@ import type { SavedObjectsTaggingApi } from '@kbn/saved-objects-tagging-oss-plug
 import { BehaviorSubject } from 'rxjs';
 import { VEGA_EMBEDDABLE_TYPE } from '@kbn/vega-constants';
 import type { VegaByValueState } from '../../server';
-import type { VegaReadResponseBody } from '../../server/api/read/types';
 import {
   VegaEditorBody,
-  hasTooManyFilters,
+  useExceededLimits,
   vegaEditorFlyoutBodyCss,
 } from '../components/vega_editor_body';
 import { parseSpec } from '../lib/parse_spec';
@@ -45,9 +44,10 @@ import { fromDraft, isSameDraft, toDraft } from '../lib/editable_state';
 import type { VegaDraft, VegaEditableState } from '../lib/editable_state';
 import type { VegaPluginStartDependencies } from '../plugin';
 import { getData } from '../services';
+import { updateLegacyVegaVisualization } from './legacy_vega_visualization_client';
 import { PreviewTimePicker } from './preview_time_picker';
 import { saveVegaToLibrary } from './save_to_library';
-import type { VegaLibraryClient } from './vega_library_client';
+import type { VegaLibraryClient, VegaLibraryItem } from './vega_library_client';
 
 type VegaPreviewApi = DefaultEmbeddableApi<VegaByValueState> &
   HasSerializableState<VegaByValueState>;
@@ -67,15 +67,25 @@ const savedMessage = (title: string) =>
     values: { title },
   });
 
+/** What the editor edits: a Vega library item, or a legacy Vega visualization that Save updates in place. */
+export type VegaEditorItem = VegaLibraryItem & { isLegacy?: boolean };
+
 interface VegaLibraryEditorProps {
   core: Pick<CoreStart, 'application' | 'http' | 'notifications' | 'uiSettings'>;
   client: VegaLibraryClient;
   SearchBar: VegaPluginStartDependencies['unifiedSearch']['ui']['SearchBar'];
   savedObjectsTagging?: SavedObjectsTaggingApi;
-  item: { id: string; data: VegaReadResponseBody['data'] };
+  item: VegaEditorItem;
+  /** Called with the library item that Save as new created. */
+  onCreate?: (created: VegaLibraryItem) => void;
   defaultDataView?: DataView;
-  /** Whether the user may save library items. Without it, the editor can still be used to explore. */
+  /**
+   * Whether the user may save the item: a Vega library item, or a legacy Vega visualization.
+   * Without it, and without Save as new, the editor can still be used to explore.
+   */
   canSave: boolean;
+  /** Whether the user may create Vega library items, which Save as new does. */
+  canCreate: boolean;
   /** Whether "Save as new" is offered. Dashboard panels can't switch to the new item. */
   allowSaveAsNew?: boolean;
   /** Shows the preview in the panel being edited, instead of in a flyout. */
@@ -104,7 +114,9 @@ export const VegaLibraryEditor = ({
   item,
   defaultDataView,
   canSave,
+  canCreate,
   allowSaveAsNew = true,
+  onCreate,
   onPreview,
   closeFlyout,
   ariaLabelledBy,
@@ -126,7 +138,11 @@ export const VegaLibraryEditor = ({
   const [isDiscardConfirmOpen, setIsDiscardConfirmOpen] = useState(false);
 
   const isDirty = !isSameDraft(draft, savedDraft);
+  const canSaveAsNew = allowSaveAsNew && canCreate;
+  // Without permission to save the item, Save is shown disabled beside Save as new.
+  const canSaveAnything = canSave || canSaveAsNew;
   const canPreview = draft.spec !== previewedSpec.spec;
+  const exceededLimits = useExceededLimits(draft.spec, draft.format, draft.filters);
 
   // The data views follow the previewed spec, so they don't resolve on every keystroke.
   useEffect(() => {
@@ -170,7 +186,7 @@ export const VegaLibraryEditor = ({
     });
 
   // A panel reloads the item once the editor closes. The library keeps the editor open.
-  const onSaved = (saved: VegaLibraryEditorProps['item'], savedFrom: VegaDraft) => {
+  const onSaved = (saved: VegaEditorItem, savedFrom: VegaDraft) => {
     core.notifications.toasts.addSuccess(savedMessage(saved.data.title));
     if (onPreview) {
       closeFlyout();
@@ -194,7 +210,9 @@ export const VegaLibraryEditor = ({
         },
         savedObjectsTagging,
       });
-      if (created) onSaved(created, savedFrom);
+      if (!created) return;
+      onCreate?.(created);
+      onSaved(created, savedFrom);
     } catch (error) {
       reportSaveError(error);
     } finally {
@@ -202,16 +220,23 @@ export const VegaLibraryEditor = ({
     }
   };
 
-  const saveChanges = async () => {
+  const updateItem = async ({ id, isLegacy, data }: VegaEditorItem): Promise<VegaEditorItem> => {
+    if (!isLegacy) return client.update(id, data);
+    // A legacy Vega visualization keeps its tags, so they aren't sent.
+    const { tags, ...legacyData } = data;
+    return { id, isLegacy, data: await updateLegacyVegaVisualization(core.http, id, legacyData) };
+  };
+
+  const save = async () => {
     const savedFrom = draft;
     setIsSaving(true);
     try {
       // The API replaces the whole item, so keep what the editor doesn't change.
-      const { id, data } = await client.update(savedItem.id, {
-        ...savedItem.data,
-        ...fromDraft(savedFrom),
+      const { id, isLegacy, data } = await updateItem({
+        ...savedItem,
+        data: { ...savedItem.data, ...fromDraft(savedFrom) },
       });
-      onSaved({ id, data }, savedFrom);
+      onSaved({ id, isLegacy, data }, savedFrom);
     } catch (error) {
       reportSaveError(error);
     } finally {
@@ -220,7 +245,7 @@ export const VegaLibraryEditor = ({
   };
 
   const onClose = () => {
-    if (canSave && isDirty) {
+    if (canSaveAnything && isDirty) {
       setIsDiscardConfirmOpen(true);
       return;
     }
@@ -241,7 +266,7 @@ export const VegaLibraryEditor = ({
               </h2>
             </EuiTitle>
           </EuiFlexItem>
-          {canSave ? null : (
+          {canSaveAnything ? null : (
             <EuiFlexItem grow={false}>
               <EuiToolTip
                 content={i18n.translate('visTypeVega.libraryEditor.readOnlyTooltip', {
@@ -282,6 +307,7 @@ export const VegaLibraryEditor = ({
           initialFormat={initialDraft.format}
           onSpecChange={(spec) => setDraft((current) => ({ ...current, spec }))}
           onFormatChange={(format) => setDraft((current) => ({ ...current, format }))}
+          exceededLimits={exceededLimits}
         />
       </EuiFlyoutBody>
       <ManagedEditorFooter
@@ -301,21 +327,21 @@ export const VegaLibraryEditor = ({
           isEnabled: canPreview || (!onPreview && !isPreviewOpen),
           'data-test-subj': 'vegaLibraryEditorPreviewButton',
         }}
-        hideSave={!canSave}
-        onSave={saveChanges}
+        hideSave={!canSaveAnything}
+        onSave={save}
         saveButtonLabel={saveLabel}
-        isSaveDisabled={!isDirty || hasTooManyFilters(draft.filters)}
+        isSaveDisabled={!canSave || !isDirty || exceededLimits.length > 0}
         isSaving={isSaving}
         saveButtonDataTestSubj="vegaLibraryEditorSaveButton"
         saveMenuItems={
-          allowSaveAsNew
+          canSaveAsNew
             ? [
                 {
                   name: i18n.translate('visTypeVega.libraryEditor.saveAsNewButtonLabel', {
                     defaultMessage: 'Save as new…',
                   }),
                   onClick: saveAsNewItem,
-                  disabled: hasTooManyFilters(draft.filters),
+                  disabled: exceededLimits.length > 0,
                   'data-test-subj': 'vegaLibraryEditorSaveAsNewButton',
                 },
               ]
