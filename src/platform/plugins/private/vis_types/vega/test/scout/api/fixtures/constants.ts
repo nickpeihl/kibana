@@ -16,6 +16,22 @@ export const COMMON_HEADERS = {
   'Content-Type': 'application/json',
 } as const;
 
+export const LEGACY_VISUALIZATION_API_PATH = 'internal/vega/legacy_visualization';
+
+export const LEGACY_VISUALIZATION_HEADERS = {
+  'x-elastic-internal-origin': 'kibana',
+  'elastic-api-version': '1',
+} as const;
+
+export const LEGACY_PANEL_REPLACEMENT_API_PATH = 'internal/visualizations/legacy_panel_replacement';
+
+export const LEGACY_PANEL_REPLACEMENT_HEADERS = {
+  'kbn-xsrf': 'some-xsrf-token',
+  'x-elastic-internal-origin': 'kibana',
+  'elastic-api-version': '1',
+  'Content-Type': 'application/json',
+} as const;
+
 export const VEGA_SPEC_HJSON = { format: 'hjson', value: '{}' } as const;
 export const VEGA_SPEC_JSON = {
   format: 'json',

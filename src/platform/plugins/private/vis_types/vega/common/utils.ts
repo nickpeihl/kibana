@@ -7,8 +7,18 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import type { LegacyReferenceState } from '@kbn/visualizations-plugin/common/utils';
 import type { VegaByReferenceState, VegaEmbeddableState } from '../server/embeddable/schema';
 
+/**
+ * A legacy-referencing Vega panel: a `vega` panel that renders a legacy Vega visualization by its
+ * id. It exists only in the browser and is never stored, so it isn't in the `vega` panel schema.
+ */
+export type VegaLegacyReferenceState = LegacyReferenceState<Omit<VegaByReferenceState, 'ref_id'>>;
+
+/** The state of a `vega` panel in the browser: stored state, or a legacy-referencing panel. */
+export type VegaPanelState = VegaEmbeddableState | VegaLegacyReferenceState;
+
 /** Whether a Vega panel references a library item instead of storing its spec. */
-export const isVegaByReferenceState = (state: VegaEmbeddableState): state is VegaByReferenceState =>
+export const isVegaByReferenceState = (state: VegaPanelState): state is VegaByReferenceState =>
   'ref_id' in state;

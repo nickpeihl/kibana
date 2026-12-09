@@ -17,7 +17,9 @@ import type {
 } from '@kbn/core/server';
 import type { UsageCounter } from '@kbn/usage-collection-plugin/server';
 import { VEGA_EMBEDDABLE_TYPE, VEGA_VIS_NAME } from '@kbn/vega-constants';
-import { getLegacyVegaReplacementPanel } from '@kbn/vega-utils';
+import { getLegacyVegaExceededLimitMessage, getLegacyVegaReplacementPanel } from '@kbn/vega-utils';
+import { toLegacyReferenceState } from '@kbn/visualizations-plugin/common/utils';
+import type { VegaLegacyReferenceState } from '../common/utils';
 import type {
   VisTypeVegaPluginSetupDependencies,
   VisTypeVegaPluginSetup,
@@ -30,7 +32,7 @@ import { registerRoutes } from './api/register_routes';
 import {
   LEGACY_VEGA_PANEL_REPLACEMENT_DEFAULT,
   LEGACY_VEGA_PANEL_REPLACEMENT_FEATURE_FLAG,
-} from './legacy_vega_panel_replacement/constants';
+} from '../common/constants';
 
 export class VisTypeVegaPlugin implements Plugin<VisTypeVegaPluginSetup, VisTypeVegaPluginStart> {
   private readonly logger: Logger;
@@ -57,21 +59,55 @@ export class VisTypeVegaPlugin implements Plugin<VisTypeVegaPluginSetup, VisType
     if (usageCollection) {
       this.apiUsageCounter = usageCollection.createUsageCounter('vega_api');
     }
-    registerRoutes(core.http, this.apiUsageCounter, this.logger);
-
+    // Logs every legacy panel replacement decision, and the conversion warnings of legacy content.
     const logger = this.logger.get('legacyPanelReplacement');
+    registerRoutes(core.http, this.apiUsageCounter, this.logger, logger);
+
     visualizations.registerLegacyPanelReplacement(VEGA_VIS_NAME, {
       to: VEGA_EMBEDDABLE_TYPE,
       replace: (args) => {
         if (!this.legacyVegaPanelReplacementEnabled) return;
-        const result = getLegacyVegaReplacementPanel({ ...args, logger });
-        if ('unsupportedReason' in result) {
+        // The dashboard validates a by-value replacement and drops a panel that fails, so over-limit
+        // content stays legacy here, unlike by reference.
+        const exceededLimitMessage = getLegacyVegaExceededLimitMessage(args.savedVis);
+        if (exceededLimitMessage) {
           logger.warn(
-            `Legacy Vega panel was not replaced with a vega panel, because ${result.unsupportedReason}`
+            `Legacy Vega panel was not replaced with a vega panel, because ${exceededLimitMessage}`
           );
           return;
         }
-        return result.config satisfies VegaByValueState;
+        return getLegacyVegaReplacementPanel({ ...args, logger }) satisfies VegaByValueState;
+      },
+      replaceByReference: ({ savedObjectId, savedVis, panelConfig }) => {
+        const keepLegacyPanel = (reason: string, level: 'debug' | 'warn' = 'warn'): undefined => {
+          logger[level](
+            `By-reference legacy Vega panel [${savedObjectId}] was not replaced with a vega panel, because ${reason}`
+          );
+          return undefined;
+        };
+        if (!this.legacyVegaPanelReplacementEnabled) {
+          return keepLegacyPanel(`${LEGACY_VEGA_PANEL_REPLACEMENT_FEATURE_FLAG} is off`, 'debug');
+        }
+
+        // The panel loads and converts the content itself, so only the spec and limits are read here.
+        let exceededLimitMessage: string | undefined;
+        try {
+          exceededLimitMessage = getLegacyVegaExceededLimitMessage(savedVis);
+        } catch (e) {
+          return keepLegacyPanel(e.message);
+        }
+
+        const replacedMessage = `By-reference legacy Vega panel [${savedObjectId}] was replaced with a vega panel`;
+        if (exceededLimitMessage) {
+          logger.warn(`${replacedMessage}, though ${exceededLimitMessage}`);
+        } else {
+          logger.debug(replacedMessage);
+        }
+        // Vega ignores the legacy `uiState`, but the panel keeps it so saving stores it again.
+        return toLegacyReferenceState(
+          savedObjectId,
+          panelConfig
+        ) satisfies VegaLegacyReferenceState;
       },
     });
 

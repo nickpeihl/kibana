@@ -7,5 +7,7 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-export const LEGACY_VEGA_PANEL_REPLACEMENT_FEATURE_FLAG = 'vega.legacyPanelReplacement';
-export const LEGACY_VEGA_PANEL_REPLACEMENT_DEFAULT = false;
+import type { VegaLibraryItemState } from '@kbn/vega-schemas';
+
+/** A legacy Vega visualization's title, description, spec, query and filters, converted for a `vega` panel. */
+export type VegaLegacyVisualizationResponseBody = Omit<VegaLibraryItemState, 'tags'>;

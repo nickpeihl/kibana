@@ -15,9 +15,13 @@ export {
   toHjsonSpec,
   specFromText,
 } from './spec';
-export { getLegacyVegaReplacementPanel } from './get_legacy_vega_replacement_panel';
+export {
+  getLegacyVegaContent,
+  getLegacyVegaReplacementPanel,
+  getLegacyVegaExceededLimitMessage,
+} from './get_legacy_vega_replacement_panel';
 export type {
-  LegacyVegaReplacementPanelResult,
+  LegacyVegaContent,
   LegacyVegaSavedVis,
   VegaReplacementPanelConfig,
   VegaPanelSettings,

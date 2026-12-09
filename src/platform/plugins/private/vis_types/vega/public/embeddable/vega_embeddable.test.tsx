@@ -34,11 +34,8 @@ import type { VegaEvent, VegaEventHandler } from '../types';
 import { extractIndexPatternsFromSpec } from '../lib/extract_index_pattern';
 import { reportVegaRender } from '../lib/vega_render_telemetry';
 import { setDataViews } from '../services';
-import type {
-  VegaByReferenceState,
-  VegaByValueState,
-  VegaEmbeddableState,
-} from '../../server/embeddable/schema';
+import type { VegaByReferenceState, VegaByValueState } from '../../server/embeddable/schema';
+import type { VegaLegacyReferenceState, VegaPanelState } from '../../common/utils';
 import { openVegaLibraryEditor } from '../library/open_vega_library_editor';
 import { openVegaEditor } from './open_vega_editor';
 import { vegaEmbeddableFactory } from './vega_embeddable';
@@ -154,7 +151,7 @@ describe('vegaEmbeddableFactory', () => {
   }: {
     spec?: VegaByValueState['spec'];
     filters?: VegaByValueState['filters'];
-    initialState?: VegaEmbeddableState;
+    initialState?: VegaPanelState;
   } = {}) => {
     const factory = vegaEmbeddableFactory(coreStart, {
       uiActions: { executeTriggerActions },
@@ -905,5 +902,178 @@ describe('vegaEmbeddableFactory', () => {
         )
       );
     });
+  });
+
+  describe('legacy reference', () => {
+    const legacyFilter = {
+      type: 'condition' as const,
+      condition: { field: 'geo.dest', operator: 'is' as const, value: 'US' },
+    };
+    const legacyContent = {
+      title: 'Legacy title',
+      description: 'Legacy description',
+      spec: { format: 'hjson' as const, value: '{ mark: bar }' },
+      query: { language: 'kql' as const, expression: 'bytes > 1000' },
+      filters: [legacyFilter],
+    };
+
+    const buildByLegacyReference = (initialState: Partial<VegaLegacyReferenceState> = {}) => {
+      coreStart.http.get.mockResolvedValue(legacyContent);
+      return buildEmbeddable({
+        initialState: { legacy_ref_id: 'legacy-vis', ...initialState },
+      });
+    };
+
+    it('renders the legacy Vega visualization with the dashboard and legacy query and filters', async () => {
+      const { api } = await buildByLegacyReference();
+
+      expect(coreStart.http.get).toHaveBeenCalledWith(
+        '/internal/vega/legacy_visualization/legacy-vis',
+        expect.objectContaining({ version: '1' })
+      );
+      expect(api.defaultTitle$?.getValue()).toBe('Legacy title');
+      expect(api.defaultDescription$?.getValue()).toBe('Legacy description');
+      await waitFor(() =>
+        expect(mockVegaRequestHandler).toHaveBeenCalledWith(
+          expect.objectContaining({
+            query: [
+              { language: 'kuery', query: '' },
+              { language: 'kuery', query: 'bytes > 1000' },
+            ],
+            filters: [expect.objectContaining({ query: { match_phrase: { 'geo.dest': 'US' } } })],
+            visParams: { spec: '{ mark: bar }' },
+          })
+        )
+      );
+      // The legacy Vega visualization owns the spec, query and filters, like a library item.
+      expect(api.query$.getValue()).toBeUndefined();
+      expect(api.filters$.getValue()).toBeUndefined();
+      const serializedState = api.serializeState();
+      expect(serializedState).toEqual(expect.objectContaining({ legacy_ref_id: 'legacy-vis' }));
+      expect(serializedState).not.toHaveProperty('ref_id');
+      expect(serializedState).not.toHaveProperty('spec');
+      expect(serializedState).not.toHaveProperty('query');
+      expect(serializedState).not.toHaveProperty('filters');
+    });
+
+    it("keeps the legacy panel's uiState when serialized", async () => {
+      const uiState = { vis: { legendOpen: false } };
+      const { api } = await buildByLegacyReference({ legacy_ui_state: uiState });
+
+      expect(api.serializeState()).toEqual(
+        expect.objectContaining({ legacy_ref_id: 'legacy-vis', legacy_ui_state: uiState })
+      );
+    });
+
+    it('fails to build when the legacy Vega visualization is missing', async () => {
+      coreStart.http.get.mockRejectedValue({ response: { status: 404 } });
+
+      await expect(buildEmbeddable({ initialState: { legacy_ref_id: 'missing' } })).rejects.toThrow(
+        SavedObjectNotFound
+      );
+    });
+
+    it('fails to build with the route error when the legacy Vega visualization has no spec', async () => {
+      coreStart.http.get.mockRejectedValue({
+        response: { status: 400 },
+        body: { message: 'Legacy Vega visualization [no-spec] has no spec' },
+      });
+
+      await expect(buildEmbeddable({ initialState: { legacy_ref_id: 'no-spec' } })).rejects.toThrow(
+        'Legacy Vega visualization [no-spec] has no spec'
+      );
+    });
+
+    it('becomes a by-value panel with the legacy spec, query and filters when unlinked', async () => {
+      const timeRange = { from: 'now-7d', to: 'now' };
+      const { api } = await buildByLegacyReference({
+        title: 'Panel',
+        hide_title: true,
+        time_range: timeRange,
+      });
+
+      expect(await api.canLinkToLibrary?.()).toBe(false);
+      expect(await api.canUnlinkFromLibrary?.()).toBe(true);
+      const byValueState = api.getSerializedStateByValue?.();
+      expect(byValueState).toEqual(
+        expect.objectContaining({
+          title: 'Panel',
+          hide_title: true,
+          time_range: timeRange,
+          spec: legacyContent.spec,
+          query: legacyContent.query,
+          filters: [legacyFilter],
+        })
+      );
+      expect(byValueState).not.toHaveProperty('legacy_ref_id');
+    });
+
+    // Interim: a legacy-referencing panel can't be edited until its editor saves the legacy Vega
+    // visualization.
+    it('offers no Edit for a legacy-referencing panel', async () => {
+      const { api } = await buildByLegacyReference();
+
+      expect(api.isEditingEnabled()).toBe(false);
+    });
+
+    it('offers Edit for by-value and by-reference panels', async () => {
+      const { api: byValueApi } = await buildEmbeddable();
+      expect(byValueApi.isEditingEnabled()).toBe(true);
+
+      coreStart.http.get.mockResolvedValue({ id: 'library-item', data: legacyContent, meta: {} });
+      const { api: byReferenceApi } = await buildEmbeddable({
+        initialState: { ref_id: 'library-item' },
+      });
+      expect(byReferenceApi.isEditingEnabled()).toBe(true);
+    });
+  });
+});
+
+describe('vega panel to save', () => {
+  const factory = vegaEmbeddableFactory(coreMock.createStart(), {
+    uiActions: { executeTriggerActions: jest.fn() },
+    SearchBar: (() => null) as VegaPluginStartDependencies['unifiedSearch']['ui']['SearchBar'],
+    visualizationDependencies: {
+      core: coreMock.createSetup(),
+      plugins: { data: dataPluginMock.createSetupContract() },
+      getServiceSettings: jest.fn(),
+    },
+    libraryEditorDependencies: {} as VegaPluginStartDependencies,
+  });
+  const panelSettings = {
+    title: 'Panel title',
+    description: 'Panel description',
+    hide_title: true,
+    time_range: { from: 'now-7d', to: 'now' },
+    drilldowns: [
+      {
+        label: 'Go to discover',
+        trigger: 'on_apply_filter',
+        type: 'discover_drilldown',
+        use_filters: true,
+        use_time_range: true,
+      },
+    ],
+  };
+
+  it('stores a legacy-referencing panel as the by-reference legacy visualization panel', () => {
+    const uiState = { vis: { legendOpen: false } };
+    expect(
+      factory.getPanelToSave?.({
+        legacy_ref_id: 'legacy-vis',
+        legacy_ui_state: uiState,
+        ...panelSettings,
+      })
+    ).toEqual({
+      type: 'legacy_vis',
+      config: { savedObjectId: 'legacy-vis', uiState, ...panelSettings },
+    });
+  });
+
+  it('stores other vega panels unchanged', () => {
+    expect(factory.getPanelToSave?.({ ref_id: 'library-item', title: 'Linked' })).toBeUndefined();
+    expect(
+      factory.getPanelToSave?.({ spec: { format: 'hjson', value: '{}' }, title: 'By value' })
+    ).toBeUndefined();
   });
 });

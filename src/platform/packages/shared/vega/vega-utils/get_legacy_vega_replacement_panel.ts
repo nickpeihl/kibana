@@ -14,6 +14,7 @@ import { isOfQueryType } from '@kbn/es-query';
 import { VEGA_MAX_FILTERS, VEGA_MAX_SPEC_LENGTH } from '@kbn/vega-constants';
 import type { Logger } from '@kbn/logging';
 import type { VegaByValuePanelState } from '@kbn/vega-schemas';
+import { getVegaExceededLimits } from './exceeded_limits';
 import { specFromText } from './spec';
 
 /** The parts of a legacy Vega visualization (a `legacy_vis` panel's `savedVis`) the replacement reads. */
@@ -38,44 +39,31 @@ export type VegaPanelSettings<Drilldowns = unknown> = Omit<
   'query' | 'filters' | 'spec'
 >;
 
-/** The `vega` panel config, or why a valid legacy Vega panel stays a legacy visualization. */
-export type LegacyVegaReplacementPanelResult<Drilldowns = unknown> =
-  | { config: VegaReplacementPanelConfig<Drilldowns> }
-  | { unsupportedReason: string };
+/** A legacy Vega visualization's spec, query and filters, converted for a `vega` panel or library item. */
+export type LegacyVegaContent = Pick<VegaByValuePanelState, 'spec' | 'query' | 'filters'>;
+
+const readLegacyVegaSpecText = ({ params }: Pick<LegacyVegaSavedVis, 'params'>): string => {
+  const { spec: text } = params;
+  if (typeof text !== 'string') {
+    throw new Error('Legacy Vega visualization is missing spec');
+  }
+  return text;
+};
 
 /**
- * Returns the `vega` panel config that replaces a by-value legacy Vega visualization panel, or an
- * `unsupportedReason` for a working panel that a `vega` panel cannot represent, and throws when the
- * visualization has no spec.
+ * Converts a legacy Vega visualization's spec, query and filters for a `vega` panel or library item,
+ * and throws when the visualization has no spec. A filter that cannot be converted and a query
+ * stored as Elasticsearch DSL are dropped, and the logger warns.
  */
-export const getLegacyVegaReplacementPanel = <Drilldowns = unknown>({
+export const getLegacyVegaContent = ({
   savedVis,
-  panelConfig,
   logger,
 }: {
   savedVis: LegacyVegaSavedVis;
-  panelConfig: VegaPanelSettings<Drilldowns>;
   logger?: Logger;
-}): LegacyVegaReplacementPanelResult<Drilldowns> => {
-  const { spec } = savedVis.params;
-  if (typeof spec !== 'string') {
-    throw new Error('By-value Vega visualization is missing spec');
-  }
-
+}): LegacyVegaContent => {
+  const spec = specFromText(readLegacyVegaSpecText(savedVis));
   const { query, filter: storedFilters = [] } = savedVis.data?.searchSource ?? {};
-
-  const vegaSpec = specFromText(spec);
-  if (vegaSpec.format === 'hjson' && spec.length > VEGA_MAX_SPEC_LENGTH) {
-    return {
-      unsupportedReason: `its HJSON spec has ${spec.length} characters, over the limit of ${VEGA_MAX_SPEC_LENGTH}`,
-    };
-  }
-
-  if (storedFilters.length > VEGA_MAX_FILTERS) {
-    return {
-      unsupportedReason: `it has ${storedFilters.length} filters, over the limit of ${VEGA_MAX_FILTERS}`,
-    };
-  }
   // Like other panel types, a filter that cannot be converted is dropped, and the logger warns.
   const filters = fromStoredFilters(storedFilters, logger) ?? [];
 
@@ -86,13 +74,40 @@ export const getLegacyVegaReplacementPanel = <Drilldowns = unknown>({
   }
   const asCodeQuery = isOfQueryType(query) ? toAsCodeQuery(query) : undefined;
   return {
-    config: {
-      ...panelConfig,
-      title: panelConfig.title ?? savedVis.title,
-      description: panelConfig.description ?? savedVis.description,
-      ...(asCodeQuery?.expression && { query: asCodeQuery }),
-      ...(filters.length && { filters }),
-      spec: vegaSpec,
-    },
+    ...(asCodeQuery?.expression && { query: asCodeQuery }),
+    ...(filters.length && { filters }),
+    spec,
   };
 };
+
+/** Describes the first `vega` limit a legacy Vega visualization exceeds, or returns `undefined`, and throws when it has no spec. */
+export const getLegacyVegaExceededLimitMessage = ({
+  params,
+  data,
+}: Pick<LegacyVegaSavedVis, 'params' | 'data'>): string | undefined => {
+  const specText = readLegacyVegaSpecText({ params });
+  const filterCount = data?.searchSource?.filter?.length ?? 0;
+  const [exceededLimit] = getVegaExceededLimits({ specText, toSpec: specFromText, filterCount });
+  switch (exceededLimit) {
+    case 'specLength':
+      return `its HJSON spec has ${specText.length} characters, over the limit of ${VEGA_MAX_SPEC_LENGTH}`;
+    case 'filterCount':
+      return `it has ${filterCount} filters, over the limit of ${VEGA_MAX_FILTERS}`;
+  }
+};
+
+/** Returns the `vega` panel config that replaces a by-value legacy Vega panel, and throws when it has no spec. */
+export const getLegacyVegaReplacementPanel = <Drilldowns = unknown>({
+  savedVis,
+  panelConfig,
+  logger,
+}: {
+  savedVis: LegacyVegaSavedVis;
+  panelConfig: VegaPanelSettings<Drilldowns>;
+  logger?: Logger;
+}): VegaReplacementPanelConfig<Drilldowns> => ({
+  ...panelConfig,
+  title: panelConfig.title ?? savedVis.title,
+  description: panelConfig.description ?? savedVis.description,
+  ...getLegacyVegaContent({ savedVis, logger }),
+});
